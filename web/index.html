@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>磁盘空间侦探 · Disk Delta</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">跳到工作区</a>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="应用与快照历史">
+      <a class="brand" href="#workspace" aria-label="磁盘空间侦探工作区">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none"><rect x="6" y="7" width="21" height="7" rx="3"/><path d="M6 19h10M6 25h8"/><circle cx="23" cy="23" r="6"/><path d="m28 28 4 4M11 10.5h.1"/></svg></span>
+        <span><strong>磁盘空间侦探</strong><span class="brand-english">DISK DELTA</span></span>
+      </a>
+      <div class="local-label"><span class="status-dot"></span>本机运行 · 数据不上传</div>
+      <div class="sidebar-nav"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>空间变化总览<span class="nav-indicator"></span></div>
+      <section class="history-section" aria-labelledby="history-heading">
+        <div class="sidebar-heading"><h2 id="history-heading">快照历史</h2><span id="history-count" class="history-count">0</span></div>
+        <div id="snapshot-history" class="snapshot-history"><p class="history-empty">还没有快照。<br>从右侧创建第一份空间记录。</p></div>
+      </section>
+      <div class="sidebar-bottom">
+        <div class="privacy-card"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg><div><strong>只观察，不动你的文件</strong><p>仅读取文件元数据，不自动删除。<br>跳过链接，不下载云端文件。</p></div></div>
+        <details class="storage-details"><summary>本地数据存储位置</summary><p id="data-directory">连接后显示</p></details>
+        <div class="sidebar-footer"><span id="connection-label"><span class="status-dot neutral"></span><span id="connection-text">正在连接</span></span><button id="shutdown-button" class="sidebar-exit" type="button" disabled title="安全停止本地服务">安全退出</button></div>
+      </div>
+    </aside>
+
+    <main id="workspace" class="workspace" tabindex="-1">
+      <header class="page-header">
+        <div><p class="eyebrow">本地工作台 <span>/</span> 空间分析</p><h1>空间都去哪了<span class="heading-dot">？</span></h1><p class="page-subtitle">留下快照，对比变化，让每一份增长都有迹可循。</p></div>
+        <button id="refresh-button" type="button" class="button button-secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg><span>刷新状态</span></button>
+      </header>
+      <div id="messages" class="messages" aria-label="操作提示"></div>
+      <noscript><div class="message message-error">此本地工具需要 JavaScript。请启用 JavaScript 后重新打开启动器提供的页面。</div></noscript>
+
+      <section id="scan-section" class="panel scan-panel" aria-labelledby="scan-heading">
+        <div class="section-heading"><div class="section-title"><span class="section-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l2 9H2l2-9Z"/><path d="M4 8V4h16v4M2 17v3h20v-3M16 17h.1M19 17h.1"/></svg></span><h2 id="scan-heading">创建磁盘快照</h2></div><span class="quiet-tag">默认前 7 层 · 可调</span></div>
+        <form id="scan-form" class="scan-form">
+          <div class="field drive-field"><label for="drive-select">选择磁盘</label><select id="drive-select"><option value="">选择磁盘…</option></select></div>
+          <div class="field root-field"><label for="root-input">扫描位置 <span class="field-hint">整盘或绝对目录</span></label><input id="root-input" name="root" type="text" placeholder="例如 C:\ 或 D:\Projects" required autocomplete="off" spellcheck="false"></div>
+          <div class="field label-field"><label for="label-input">快照备注 <span class="field-hint">选填</span></label><input id="label-input" name="label" type="text" placeholder="例如：安装软件之前" maxlength="120" autocomplete="off"></div>
+          <div class="field depth-field"><label for="scan-depth-select">扫描层数 <span class="field-hint">深层更慢</span></label><select id="scan-depth-select"><option value="7" selected>前 7 层</option><option value="6">前 6 层</option><option value="10">前 10 层</option><option value="0">不限层数</option></select></div>
+          <button id="scan-button" class="button button-primary scan-button" type="submit" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6 9.5 3h5L16 6h5v14H3V6h5Z"/><circle cx="12" cy="12.5" r="3.5"/></svg><span id="scan-button-label">创建快照</span></button>
+        </form>
+        <div class="scan-footnote"><span id="drive-detail">可先选一个小目录试扫，再记录整块磁盘。</span><span>默认前 7 层目录；更深子目录不展开、不计入，可选不限层数</span><span>不会跟随链接或触发云文件下载</span></div>
+        <div id="scan-progress" class="scan-progress" hidden>
+          <div class="scan-progress-top"><div class="progress-heading"><span id="scan-activity" class="activity-indicator" aria-hidden="true"></span><strong id="scan-phase">准备扫描</strong><span id="scan-progress-status" class="subtle">扫描耗时取决于文件数量</span></div><button id="cancel-button" type="button" class="button button-small button-secondary">取消扫描</button></div>
+          <div class="progress-counts" aria-live="polite" aria-atomic="true"><span>文件 <strong id="progress-files">0</strong></span><span>目录 <strong id="progress-dirs">0</strong></span><span>已记录文件大小 <strong id="progress-bytes">0 B</strong></span></div>
+          <p id="progress-path" class="progress-path" title="当前路径">正在准备…</p>
+          <div id="scan-activity-track" class="activity-track" aria-hidden="true"><span></span></div>
+        </div>
+      </section>
+
+      <section class="comparison-section" aria-labelledby="comparison-heading">
+        <div class="section-heading comparison-heading"><div class="section-title"><h2 id="comparison-heading">快照对比</h2><span id="comparison-context" class="section-caption">第一次记录，也能完整浏览</span></div><button id="latest-pair-button" class="text-button" type="button" disabled>使用最近两次 <span aria-hidden="true">↗</span></button></div>
+        <div class="snapshot-selectors">
+          <div class="snapshot-select-box"><span class="snapshot-letter">A</span><div class="field"><label for="before-select">较早快照 <span class="field-hint">对比基线</span></label><select id="before-select" disabled><option value="">不对比 · 浏览单次快照</option></select></div></div>
+          <div class="compare-arrow" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></div>
+          <div class="snapshot-select-box after-box"><span class="snapshot-letter">B</span><div class="field"><label for="after-select">较新快照 <span class="field-hint">当前记录</span></label><select id="after-select" disabled><option value="">尚无可浏览的快照</option></select></div></div>
+        </div>
+        <div class="comparison-scope"><span id="comparison-root" class="mono">等待创建第一份快照</span><button id="open-root-button" class="text-button" type="button" disabled>在资源管理器定位 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7m0-7L10 14M10 4H4v16h16v-6"/></svg></button></div>
+        <div class="stats-grid" aria-live="polite">
+          <article class="stat-card"><div class="stat-top"><h3>较早快照</h3><span class="stat-letter">A</span></div><p id="stat-before" class="stat-value">—</p><p id="stat-before-note" class="stat-note">选择对比基线</p></article>
+          <article class="stat-card"><div class="stat-top"><h3>较新快照</h3><span class="stat-letter teal">B</span></div><p id="stat-after" class="stat-value">—</p><p id="stat-after-note" class="stat-note">等待第一份快照</p></article>
+          <article class="stat-card stat-emphasis"><div class="stat-top"><h3>扫描目录净变化</h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 5-5 4 3 7-9m-6 0h6v6"/></svg></div><p id="stat-delta" class="stat-value">—</p><p id="stat-delta-note" class="stat-note">有两次快照后计算</p></article>
+          <article class="stat-card"><div class="stat-top"><h3>所在卷已用变化</h3><span class="stat-background-label">背景值</span></div><p id="stat-volume" class="stat-value">—</p><p id="stat-volume-note" class="stat-note">系统报告的卷空间变化</p></article>
+        </div>
+        <p class="volume-explanation">卷变化取自两次扫描结束时的系统已用空间。单目录扫描时，它只是所在卷的背景值，不代表目录归属；系统文件、排除项、快照数据库及扫描时间差都会使其与目录净变化不同。</p>
+        <details id="quality-details" class="quality-details" hidden><summary id="quality-summary">部分快照数据需要留意</summary><div id="quality-content" class="quality-content"></div></details>
+      </section>
+
+      <section class="panel results-panel" aria-label="快照明细">
+        <div class="results-top"><div class="view-tabs" role="tablist" aria-label="浏览方式"><button id="tab-tree" class="view-tab active" type="button" role="tab" aria-selected="true" aria-controls="result-content" data-mode="tree">目录树</button><button id="tab-folders" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="result-content" tabindex="-1" data-mode="folders">增长排行</button></div><div class="metric-toggle" role="group" aria-label="统计口径"><button id="metric-allocated" type="button" class="active" aria-pressed="true" data-metric="allocated">实际占用</button><button id="metric-size" type="button" aria-pressed="false" data-metric="size">文件大小</button></div></div>
+        <div class="results-toolbar"><div class="toolbar-filters"><div id="depth-field" class="inline-field"><label for="depth-select">目录层级</label><select id="depth-select"><option value="5">前 5 层</option><option value="10">前 10 层</option><option value="0">不限深度</option></select></div><div class="inline-field"><label for="filter-select">显示</label><select id="filter-select"><option value="growth">仅正增长</option><option value="changes">所有变化</option><option value="all" selected>全部项目</option></select></div><div id="min-delta-field" class="inline-field min-delta-field" hidden title="按差异绝对值过滤；0 表示不限，差异未知的项目仍会显示"><label for="min-delta-input">最小差异</label><div class="min-delta-control"><input id="min-delta-input" type="number" min="0" max="1048576" step="1" inputmode="decimal" placeholder="0" aria-label="最小差异，单位 MiB"><span>MiB</span></div></div></div><div class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><label for="search-input" class="sr-only">搜索名称或相对路径</label><input id="search-input" type="search" placeholder="搜索名称或相对路径" autocomplete="off" spellcheck="false"></div></div>
+        <div class="results-description"><p id="results-description">按实际父子层级显示；点击目录名或箭头展开 / 合并。</p><span id="metric-description">实际占用未知时不会以文件大小代替</span></div>
+        <nav id="breadcrumbs" class="breadcrumbs" aria-label="目录层级" hidden></nav>
+        <div id="result-content" role="tabpanel" aria-labelledby="tab-tree" tabindex="0" aria-busy="false">
+          <div id="result-state" class="result-state"><div id="result-state-icon" class="empty-illustration" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="11" y="10" width="36" height="13" rx="4"/><path d="M11 32h23M11 42h15M18 16h.1"/><circle cx="43" cy="41" r="12"/><path d="m52 50 9 9M38 41h10m-5-5v10"/></svg></div><h3 id="result-state-title">先留下一份磁盘快照</h3><p id="result-state-description">第一次看清空间分布，第二次开始发现变化。<br>按创建快照时选择的层数记录目录，可随时向下探索。</p><button id="result-state-button" class="button button-secondary" type="button">创建第一份快照</button><div id="onboarding-steps" class="onboarding-steps"><span><b>01</b> 选择扫描位置</span><span><b>02</b> 记录当下空间</span><span><b>03</b> 对比每次变化</span></div></div>
+          <div id="table-container" class="table-container" hidden><table class="result-table"><caption class="sr-only">按所选口径查看快照数据。未知数据不等于零，目录合计不可直接相加。</caption><colgroup><col class="col-path"><col class="col-number"><col class="col-number"><col class="col-delta"><col class="col-status"><col class="col-action"></colgroup><thead><tr><th scope="col" id="path-column-heading">名称 / 层级</th><th scope="col" class="numeric">之前 <span>A</span></th><th scope="col" class="numeric">现在 <span>B</span></th><th scope="col" class="numeric" id="delta-column-heading">变化</th><th scope="col">状态</th><th scope="col" class="action-heading">操作</th></tr></thead><tbody id="results-body"></tbody></table></div>
+        </div>
+        <footer class="results-footer"><p id="page-info" aria-live="polite">每页最多 100 项</p><div class="pagination"><button id="first-page" class="button button-small button-secondary" type="button" disabled aria-label="首页">首页</button><button id="previous-page" class="button button-small button-secondary" type="button" disabled aria-label="上一页">上一页</button><span id="page-number" aria-live="polite">— / —</span><button id="next-page" class="button button-small button-secondary" type="button" disabled aria-label="下一页">下一页</button><button id="last-page" class="button button-small button-secondary" type="button" disabled aria-label="末页">末页</button></div></footer>
+      </section>
+      <footer class="workspace-footer"><span><span class="status-dot"></span>本地分析，不上传文件或路径</span><span>目录可能互相包含，请勿将榜单合计相加。</span><span>DISK DELTA / 空间变化，有据可查</span></footer>
+    </main>
+  </div>
+  <dialog id="shutdown-dialog" class="confirmation-dialog" aria-labelledby="shutdown-title" aria-describedby="shutdown-description"><h2 id="shutdown-title">安全退出磁盘空间侦探？</h2><p id="shutdown-description">这会停止本地服务，已保存的快照不会被删除。下次通过启动器打开，即可继续查看。</p><div class="dialog-actions"><button id="shutdown-dismiss" type="button" class="button button-secondary">继续使用</button><button id="shutdown-confirm" type="button" class="button button-primary">停止服务</button></div></dialog>
+</body>
+</html>
