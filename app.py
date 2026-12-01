@@ -53,10 +53,24 @@ class Application:
         self.web_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "web"
         self.drive_list = fs.drives()
         self.server = None
+        self.migration_thread = None
+        if self.store.pending_migration:
+            self.migration_thread = threading.Thread(target=self._migrate, name="store-migrate",
+                                                     daemon=True)
+            self.migration_thread.start()
+
+    def _migrate(self):
+        try:
+            self.store.migrate()
+        except Exception as error:
+            self.store.migration = {"phase": "failed", "processed": 0, "total": 0,
+                                    "error": str(error)}
 
     def state(self):
-        return {"drives": self.drive_list, "snapshots": self.store.snapshots(),
-                "job": self.scanner.state(), "data_dir": str(self.store.data_dir)}
+        return {"drives": self.drive_list,
+                "snapshots": self.store.snapshots() if self.store.ready else [],
+                "job": self.scanner.state(), "data_dir": str(self.store.data_dir),
+                "migration": dict(self.store.migration) if self.store.migration else None}
 
     def open_location(self, snapshot_id, relative):
         snapshot = self.store.snapshot(snapshot_id)
@@ -148,7 +162,7 @@ def make_server(app, port=0):
                 else:
                     self.json(404, {"error": "页面不存在。"})
             except (ValueError, OSError) as error:
-                self.json(400, {"error": str(error)})
+                self.json(503 if not app.store.ready else 400, {"error": str(error)})
             except Exception:
                 self.json(500, {"error": "读取快照失败，请检查数据目录是否可读及磁盘剩余空间。"})
 
@@ -169,6 +183,13 @@ def make_server(app, port=0):
                 elif path == "/api/cancel":
                     app.scanner.cancel()
                     result = {"ok": True}
+                elif path == "/api/star":
+                    result = {"ok": True,
+                              "snapshot": app.store.set_starred(int(data["id"]),
+                                                                bool(data.get("starred", True)))}
+                elif path == "/api/delete":
+                    result = app.store.delete_snapshot(int(data["id"]))
+                    result["ok"] = True
                 elif path == "/api/open":
                     relative = data.get("path", "")
                     if not isinstance(relative, str):
@@ -186,7 +207,7 @@ def make_server(app, port=0):
                     return
                 self.json(200, result)
             except (ValueError, TypeError, KeyError, OSError) as error:
-                self.json(400, {"error": str(error)})
+                self.json(503 if not app.store.ready else 400, {"error": str(error)})
             except Exception:
                 self.json(500, {"error": "操作失败，请检查数据目录权限及剩余空间。"})
 

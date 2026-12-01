@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -14,6 +15,29 @@ from app import Application, InstanceLock, make_server
 from disk_tracker import filesystem as fs
 from disk_tracker.scanner import Scanner
 from disk_tracker.store import Store
+
+
+V1_SCHEMA = """
+CREATE TABLE snapshots (id INTEGER PRIMARY KEY, root TEXT NOT NULL, label TEXT NOT NULL,
+    volume_key TEXT NOT NULL, rules TEXT NOT NULL, status TEXT NOT NULL,
+    started TEXT NOT NULL, finished TEXT, files INTEGER DEFAULT 0, dirs INTEGER DEFAULT 0,
+    size INTEGER DEFAULT 0, allocated INTEGER DEFAULT 0, unknown INTEGER DEFAULT 0,
+    incomplete INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0, error TEXT DEFAULT '',
+    used_before INTEGER, used_after INTEGER);
+CREATE TABLE entries (snapshot INTEGER NOT NULL REFERENCES snapshots(id), path TEXT NOT NULL,
+    parent TEXT, name TEXT NOT NULL, kind TEXT NOT NULL, depth INTEGER NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0, allocated INTEGER, charged INTEGER NOT NULL DEFAULT 0,
+    files INTEGER NOT NULL DEFAULT 0, dirs INTEGER NOT NULL DEFAULT 0,
+    unknown INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0,
+    own_error INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0,
+    alias INTEGER NOT NULL DEFAULT 0, file_key TEXT, modified INTEGER,
+    warning TEXT NOT NULL DEFAULT '', PRIMARY KEY(snapshot, path)) WITHOUT ROWID;
+CREATE INDEX entries_parent ON entries(snapshot, parent);
+CREATE INDEX entries_depth ON entries(snapshot, depth, kind);
+CREATE INDEX entries_identity ON entries(snapshot, file_key, path) WHERE file_key IS NOT NULL;
+CREATE INDEX entries_blocked ON entries(snapshot, path)
+    WHERE own_error>0 OR kind IN ('link','excluded','unknown');
+"""
 
 
 class TrackerTests(unittest.TestCase):
@@ -235,13 +259,17 @@ class TrackerTests(unittest.TestCase):
     def test_large_comparison_has_bounded_sql_work(self):
         before, after = self.scan(), self.scan()
         with self.store.connect() as db:
+            db.execute("CREATE TEMP TABLE seeded(name TEXT PRIMARY KEY)")
+            db.executemany("INSERT INTO seeded VALUES (?)", [(f"f{i:05d}",) for i in range(10000)])
+            db.execute("INSERT OR IGNORE INTO paths (text) SELECT name FROM seeded")
             for snapshot in (before, after):
-                db.executemany("""INSERT INTO entries
-                    (snapshot,path,parent,name,kind,depth,size,allocated,charged,files)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                    [(snapshot, f"f{i:05d}", "", f"f{i:05d}", "file", 1, 100, 4096, 4096, 1)
-                     for i in range(10000)])
-            db.execute("UPDATE entries SET size=9000,charged=12288 WHERE snapshot=? AND path='f05000'", (after,))
+                db.execute("""INSERT INTO entries
+                    (snapshot,path,kind,depth,size,allocated,charged,files)
+                    SELECT ?, p.id, 1, 1, 100, 4096, 4096, 1
+                    FROM seeded s JOIN paths p ON p.text=s.name""", (snapshot,))
+            db.execute("""UPDATE entries SET size=9000,charged=12288 WHERE snapshot=?
+                          AND path=(SELECT id FROM paths WHERE text='f05000')""", (after,))
+            db.execute("DROP TABLE seeded")
         original = self.store.connect
         calls = 0
         def budget():
@@ -379,6 +407,92 @@ class TrackerTests(unittest.TestCase):
             first.close()
 
 
+    def test_migrates_v1_database(self):
+        legacy = self.base / "legacy"
+        legacy.mkdir()
+        rules = json.dumps({"version": 3, "excluded": "", "reparse": "skip",
+                            "hardlinks": "first-lexical-path", "depth": None}, sort_keys=True)
+        connection = sqlite3.connect(str(legacy / "snapshots.sqlite3"))
+        connection.executescript(V1_SCHEMA)
+        connection.execute("""INSERT INTO snapshots
+            (id,root,label,volume_key,rules,status,started,files,dirs,size,allocated)
+            VALUES (1,?,?,?,?,?,?,?,?,?,?)""",
+            (str(self.root), "old", "key", rules, "complete", "2026-01-01", 1, 2, 100, 100))
+        connection.executemany("""INSERT INTO entries
+            (snapshot,path,parent,name,kind,depth,size,allocated,charged,files,dirs)
+            VALUES (1,?,?,?,?,?,?,?,?,?,?)""",
+            [("", None, "root", "dir", 0, 100, 4096, 4096, 1, 4),
+             ("a", "", "a", "dir", 1, 100, 4096, 4096, 1, 1),
+             ("a (x86)", "", "a (x86)", "dir", 1, 100, 4096, 4096, 1, 1),
+             ("a/b.bin", "a", "b.bin", "file", 2, 100, 4096, 4096, 1, 0),
+             ("a/sub", "a", "sub", "dir", 2, 100, 4096, 4096, 1, 0)])
+        connection.commit()
+        connection.close()
+
+        store = Store(legacy)
+        self.assertTrue(store.pending_migration)
+        self.assertFalse(store.ready)
+        store.migrate()
+        self.assertTrue(store.ready)
+        self.assertEqual([snapshot["id"] for snapshot in store.snapshots()], [1])
+        self.assertEqual(store.snapshots()[0]["starred"], 0)
+        self.assertEqual(store.entry(1, "a/b.bin")["size"], 100)
+        self.assertEqual(store.entry(1, "")["kind"], "dir")
+        self.assertEqual(store.entry(1, "a/b.bin")["parent"], "a")
+        self.assertEqual([item["path"] for item in store.view(1, mode="tree", parent="")["items"]],
+                         ["a", "a (x86)"])
+        self.assertEqual(store.entry(1, "a/sub")["parent"], "a")
+        self.assertEqual(store.view(1)["total"], 3)
+        self.assertEqual(store.view(1, mode="files")["total"], 1)
+        store.migrate()
+        self.assertEqual(len(store.snapshots()), 1)
+
+    def test_starred_flag_persists(self):
+        snapshot = self.scan()
+        self.assertEqual(self.store.snapshot(snapshot)["starred"], 0)
+        self.assertEqual(self.store.set_starred(snapshot, True)["starred"], 1)
+        self.assertEqual(self.store.snapshots()[0]["starred"], 1)
+        self.assertEqual(self.store.set_starred(snapshot, False)["starred"], 0)
+        with self.assertRaisesRegex(ValueError, "找不到"):
+            self.store.set_starred(4242, True)
+
+    def test_delete_snapshot_removes_entries_and_orphan_paths(self):
+        self.write("keep.bin", 10)
+        first = self.scan("first")
+        self.write("second.bin", 20)
+        second = self.scan("second")
+        with self.store.connect() as db:
+            entries_before = db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+            paths_before = db.execute("SELECT COUNT(*) FROM paths").fetchone()[0]
+        removed = self.store.delete_snapshot(second)
+        self.assertGreater(removed["entries"], 0)
+        self.assertEqual([snapshot["id"] for snapshot in self.store.snapshots()], [first])
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM entries").fetchone()[0],
+                             entries_before - removed["entries"])
+            self.assertLess(db.execute("SELECT COUNT(*) FROM paths").fetchone()[0], paths_before)
+        self.assertEqual(self.store.view(first, mode="files")["total"], 1)
+
+    def test_delete_rejects_missing_and_running(self):
+        with self.assertRaisesRegex(ValueError, "找不到"):
+            self.store.delete_snapshot(4242)
+        snapshot = self.scanner.start(str(self.root), "running")
+        try:
+            with self.assertRaisesRegex(ValueError, "扫描"):
+                self.store.delete_snapshot(snapshot)
+        finally:
+            self.scanner.cancel()
+            self.scanner.thread.join(30)
+
+    def test_deleting_compared_snapshot_invalidates_view(self):
+        before = self.scan("before")
+        after = self.scan("after")
+        self.assertEqual(self.store.view(after, before)["total"], 0)
+        self.store.delete_snapshot(before)
+        with self.assertRaisesRegex(ValueError, "找不到"):
+            self.store.view(after, before)
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="disk-api-test-")
@@ -445,6 +559,23 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(response["ok"])
         self.assertEqual(Path(launch.call_args.args[0][0]).name.lower(), "explorer.exe")
         self.assertTrue(launch.call_args.args[0][1].startswith("/select,"))
+
+    def test_http_star_and_delete(self):
+        root = Path(self.temporary.name) / "source"
+        root.mkdir(exist_ok=True)
+        (root / "a.bin").write_bytes(b"abc")
+        started = json.load(self.request("/api/scans", {"root": str(root)}))
+        self.app.scanner.thread.join(10)
+        starred = json.load(self.request("/api/star", {"id": started["id"], "starred": True}))
+        self.assertEqual(starred["snapshot"]["starred"], 1)
+        self.assertEqual(json.load(self.request("/api/state"))["snapshots"][0]["starred"], 1)
+        deleted = json.load(self.request("/api/delete", {"id": started["id"]}))
+        self.assertTrue(deleted["ok"])
+        self.assertEqual(json.load(self.request("/api/state"))["snapshots"], [])
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.request("/api/delete", {"id": started["id"]})
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
 
     def test_http_scan_and_view(self):
         root = Path(self.temporary.name) / "source"

@@ -20,7 +20,7 @@
       <div class="local-label"><span class="status-dot"></span>本机运行 · 数据不上传</div>
       <div class="sidebar-nav"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>空间变化总览<span class="nav-indicator"></span></div>
       <section class="history-section" aria-labelledby="history-heading">
-        <div class="sidebar-heading"><h2 id="history-heading">快照历史</h2><span id="history-count" class="history-count">0</span></div>
+        <div class="sidebar-heading"><h2 id="history-heading">快照历史</h2><button id="star-filter" class="star-filter" type="button" aria-pressed="false" title="只显示标星的快照">★ 只看标星</button><span id="history-count" class="history-count">0</span></div>
         <div id="snapshot-history" class="snapshot-history"><p class="history-empty">还没有快照。<br>从右侧创建第一份空间记录。</p></div>
       </section>
       <div class="sidebar-bottom">
@@ -36,6 +36,10 @@
         <button id="refresh-button" type="button" class="button button-secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg><span>刷新状态</span></button>
       </header>
       <div id="messages" class="messages" aria-label="操作提示"></div>
+      <div id="migration-banner" class="migration-banner" hidden>
+        <div class="migration-text"><strong id="migration-title">正在压缩历史快照数据</strong><span id="migration-detail">首次打开需要重写存储结构，请勿关闭窗口。</span></div>
+        <div class="migration-track" aria-hidden="true"><span id="migration-bar"></span></div>
+      </div>
       <noscript><div class="message message-error">此本地工具需要 JavaScript。请启用 JavaScript 后重新打开启动器提供的页面。</div></noscript>
 
       <section id="scan-section" class="panel scan-panel" aria-labelledby="scan-heading">
@@ -88,6 +92,7 @@
       <footer class="workspace-footer"><span><span class="status-dot"></span>本地分析，不上传文件或路径</span><span>目录可能互相包含，请勿将榜单合计相加。</span><span>DISK DELTA / 空间变化，有据可查</span></footer>
     </main>
   </div>
+  <dialog id="delete-dialog" class="confirmation-dialog" aria-labelledby="delete-title" aria-describedby="delete-description"><h2 id="delete-title">删除这份快照记录？</h2><p id="delete-description"></p><div class="dialog-actions"><button id="delete-dismiss" type="button" class="button button-secondary">保留快照</button><button id="delete-confirm" type="button" class="button button-primary danger">删除记录</button></div></dialog>
   <dialog id="shutdown-dialog" class="confirmation-dialog" aria-labelledby="shutdown-title" aria-describedby="shutdown-description"><h2 id="shutdown-title">安全退出磁盘空间侦探？</h2><p id="shutdown-description">这会停止本地服务，已保存的快照不会被删除。下次通过启动器打开，即可继续查看。</p><div class="dialog-actions"><button id="shutdown-dismiss" type="button" class="button button-secondary">继续使用</button><button id="shutdown-confirm" type="button" class="button button-primary">停止服务</button></div></dialog>
 </body>
 </html>

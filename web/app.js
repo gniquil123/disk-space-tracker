@@ -28,7 +28,8 @@
   const $ = id => document.getElementById(id);
   const model = {
     afterId: '', beforeId: '', mode: 'tree', parent: '', metric: 'allocated',
-    depth: '5', filter: 'all', search: '', offset: 0, listFilter: 'growth', minDelta: 0
+    depth: '5', filter: 'all', search: '', offset: 0, listFilter: 'growth', minDelta: 0,
+    starOnly: false
   };
   const app = {
     snapshots: [], usable: [], drives: [], job: null, knownUsable: null,
@@ -39,7 +40,11 @@
     viewVersion: 0, viewController: null, viewLoading: false, view: null,
     renderedContext: null, searchTimer: null, deltaTimer: null, composing: false, emptyAction: 'scan',
     tree: { expanded: new Set(), children: new Map(), loading: new Set(), errors: new Map() },
-    rowItems: new Map()
+    rowItems: new Map(), migrating: false, migration: null, pendingDelete: null
+  };
+  const MIGRATION_PHASES = {
+    pending: '准备压缩', preparing: '准备压缩', paths: '整理路径字典',
+    entries: '重写快照明细', vacuuming: '回收磁盘空间'
   };
   const notices = new Map();
   const opening = new Set();
@@ -259,7 +264,7 @@
   }
 
   function syncAvailability() {
-    const unavailable = !token || app.stopped || app.authFailed;
+    const unavailable = !token || app.stopped || app.authFailed || app.migrating;
     $('scan-button').disabled = unavailable || !app.stateLoaded || app.running || app.starting || app.closing;
     text('scan-button-label', app.starting ? '正在启动…' : app.running ? '扫描进行中' : '创建快照');
     $('refresh-button').disabled = app.stateLoading || app.stopped;
@@ -336,20 +341,31 @@
   }
 
   function renderHistory() {
-    text('history-count', app.snapshots.length);
+    const starredCount = app.snapshots.filter(snapshot => snapshot.starred).length;
+    text('history-count', model.starOnly ? starredCount + '/' + app.snapshots.length : app.snapshots.length);
+    const starFilter = $('star-filter');
+    starFilter.setAttribute('aria-pressed', String(model.starOnly));
+    starFilter.classList.toggle('active', model.starOnly);
+    starFilter.disabled = app.stopped || app.migrating || starredCount === 0;
+    const visible = model.starOnly ? app.snapshots.filter(snapshot => snapshot.starred) : app.snapshots;
     const fragment = document.createDocumentFragment();
-    if (!app.snapshots.length) {
-      fragment.append(element('p', 'history-empty', '还没有快照。\n从右侧创建第一份空间记录。'));
+    if (!visible.length) {
+      fragment.append(element('p', 'history-empty', model.starOnly
+        ? '还没有标星的快照。\n点快照右上角的星标即可收藏。'
+        : '还没有快照。\n从右侧创建第一份空间记录。'));
       $('snapshot-history').replaceChildren(fragment);
       return;
     }
     const groups = new Map();
-    app.snapshots.forEach(snapshot => {
+    visible.forEach(snapshot => {
       const key = rootKey(snapshot.root) || 'unknown';
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(snapshot);
     });
-    groups.forEach(items => {
+    groups.forEach(unsorted => {
+      const items = unsorted.slice().sort((a, b) =>
+        ((b.starred ? 1 : 0) - (a.starred ? 1 : 0)) ||
+        ((timestamp(b.started) || 0) - (timestamp(a.started) || 0)));
       const latest = items[0];
       const selectedId = model.afterId;
       const group = element('section', 'history-group');
@@ -366,7 +382,7 @@
         const button = element('button', `history-item${selected ? ' selected' : ''}${snapshot.status === 'warnings' ? ' warning' : ''}`);
         button.type = 'button';
         button.dataset.snapshotId = idOf(snapshot.id);
-        button.disabled = !selectable || app.stopped;
+        button.disabled = !selectable || app.stopped || app.migrating;
         button.setAttribute('aria-pressed', String(selected));
         button.title = [snapshot.label || '未命名快照', dateLabel(snapshot.finished || snapshot.started), statusLabel(snapshot.status),
           `快照合计 ${snapshotSizeLabel(snapshot)}`, `扫描范围 ${depthLabel(snapshot)}`, snapshot.error || '',
@@ -381,12 +397,105 @@
         size.append(element('span', 'history-size-value', totalText),
           element('span', 'history-depth', depthLabel(snapshot)));
         button.append(size);
-        box.append(button);
+        const entry = element('div', 'history-entry' + (snapshot.starred ? ' starred' : ''));
+        const actions = element('div', 'history-actions');
+        const star = element('button', 'history-action star' + (snapshot.starred ? ' on' : ''));
+        star.type = 'button';
+        star.dataset.starId = idOf(snapshot.id);
+        star.dataset.starred = snapshot.starred ? '1' : '0';
+        star.setAttribute('aria-pressed', String(Boolean(snapshot.starred)));
+        star.setAttribute('aria-label', snapshot.starred ? '取消标星' : '标星');
+        star.title = snapshot.starred ? '取消标星' : '标星：置顶显示，并可在「只看标星」中筛选';
+        star.textContent = snapshot.starred ? '★' : '☆';
+        star.disabled = app.stopped || app.migrating;
+        const remove = element('button', 'history-action remove');
+        remove.type = 'button';
+        remove.dataset.deleteId = idOf(snapshot.id);
+        remove.setAttribute('aria-label', '删除快照记录');
+        remove.title = '删除这份快照记录（磁盘上的文件不受影响）';
+        remove.textContent = '×';
+        remove.disabled = app.stopped || app.migrating || snapshot.status === 'scanning';
+        actions.append(star, remove);
+        entry.append(button, actions);
+        box.append(entry);
       });
       group.append(heading, box);
       fragment.append(group);
     });
     $('snapshot-history').replaceChildren(fragment);
+  }
+
+  function renderMigration() {
+    const migration = app.migration;
+    const failed = Boolean(migration && migration.phase === 'failed');
+    const banner = $('migration-banner');
+    document.body.classList.toggle('migrating', app.migrating);
+    banner.hidden = !app.migrating && !failed;
+    if (banner.hidden) return;
+    if (failed) {
+      text('migration-title', '历史数据压缩失败');
+      $('migration-detail').textContent = (migration.error || '未知错误') + '；原数据库保持不变，重新打开程序会再次尝试。';
+      $('migration-bar').style.width = '0%';
+      return;
+    }
+    const total = Number(migration.total) || 0;
+    const processed = Number(migration.processed) || 0;
+    const phase = MIGRATION_PHASES[migration.phase] || '准备中';
+    text('migration-title', '正在压缩历史快照数据');
+    $('migration-detail').textContent = total
+      ? phase + ' · ' + integerFormatter.format(processed) + ' / ' + integerFormatter.format(total)
+      : phase + ' · 首次打开需要重写存储结构，请勿关闭窗口。';
+    $('migration-bar').style.width = total
+      ? Math.min(100, Math.round(processed / total * 100)) + '%' : '15%';
+  }
+
+  async function toggleStar(button) {
+    const id = button.dataset.starId;
+    const starred = button.dataset.starred !== '1';
+    button.disabled = true;
+    try {
+      await api('star', { method: 'POST', body: { id: Number(id), starred } });
+      const snapshot = app.snapshots.find(item => idOf(item.id) === id);
+      if (snapshot) snapshot.starred = starred ? 1 : 0;
+      app.snapshotSignature = '';
+      renderHistory();
+      showMessage('star', 'success', starred ? '已标星，会置顶显示。' : '已取消标星。');
+    } catch (error) {
+      showMessage('star', 'error', '标星失败。' + error.message);
+      button.disabled = false;
+    }
+  }
+
+  function askDelete(button) {
+    const snapshot = app.snapshots.find(item => idOf(item.id) === button.dataset.deleteId);
+    if (!snapshot) return;
+    app.pendingDelete = snapshot;
+    const detail = [snapshot.label || '未命名快照',
+      dateLabel(snapshot.finished || snapshot.started),
+      statusLabel(snapshot.status),
+      VIEWABLE.has(snapshot.status) ? '合计 ' + snapshotSizeLabel(snapshot) : ''].filter(Boolean).join(' · ');
+    $('delete-description').textContent = detail +
+      '\n删除后无法恢复。只删除这份记录及其明细，磁盘上的真实文件不受影响。';
+    $('delete-dialog').showModal();
+  }
+
+  async function deleteSnapshot() {
+    const snapshot = app.pendingDelete;
+    if (!snapshot) return;
+    $('delete-confirm').disabled = true;
+    try {
+      await api('delete', { method: 'POST', body: { id: Number(idOf(snapshot.id)) } });
+      $('delete-dialog').close();
+      app.pendingDelete = null;
+      app.snapshotSignature = '';
+      showMessage('delete', 'success', '快照记录已删除，占用的空间已回收。');
+      await refreshState(true);
+    } catch (error) {
+      $('delete-dialog').close();
+      showMessage('delete', 'error', '删除失败。' + error.message);
+    } finally {
+      $('delete-confirm').disabled = false;
+    }
   }
 
   function renderScan() {
@@ -419,6 +528,9 @@
   }
 
   function applyState(data) {
+    app.migration = data.migration || null;
+    app.migrating = Boolean(app.migration && !['done', 'failed'].includes(app.migration.phase));
+    renderMigration();
     const previousJobId = idOf(app.job?.id);
     const wasRunning = app.running;
     const initial = app.knownUsable === null;
@@ -486,7 +598,7 @@
     })();
     await app.statePromise;
     app.statePromise = null;
-    if (app.running && !app.stopped && !app.authFailed) app.pollTimer = window.setTimeout(() => void refreshState(), 1000);
+    if ((app.running || app.migrating) && !app.stopped && !app.authFailed) app.pollTimer = window.setTimeout(() => void refreshState(), app.migrating ? 700 : 1000);
   }
 
   function setStat(id, value, { signed = false, absent = false, loading = false } = {}) {
@@ -1152,7 +1264,20 @@
       renderHistory();
       void loadView();
     });
+    $('star-filter').addEventListener('click', () => {
+      model.starOnly = !model.starOnly;
+      renderHistory();
+    });
+    $('delete-dismiss').addEventListener('click', () => {
+      app.pendingDelete = null;
+      $('delete-dialog').close();
+    });
+    $('delete-confirm').addEventListener('click', () => void deleteSnapshot());
     $('snapshot-history').addEventListener('click', event => {
+      const star = event.target.closest('[data-star-id]');
+      if (star) { void toggleStar(star); return; }
+      const remove = event.target.closest('[data-delete-id]');
+      if (remove) { askDelete(remove); return; }
       const button = event.target.closest('[data-snapshot-id]');
       if (!button || button.disabled) return;
       const snapshot = app.usable.find(item => idOf(item.id) === button.dataset.snapshotId);
